@@ -496,19 +496,53 @@ _${data.verse}_`;
     return selected;
   }
 
-  function formatMonthYearLabel(year, month) {
-    const monthFull = [
-      "January", "February", "March", "April", "May", "June",
-      "July", "August", "September", "October", "November", "December"
-    ];
-    return `${monthFull[month - 1]} ${year}`;
+  function formatReportMonthRange(rows, fallbackYear, fallbackMonth) {
+    const monthShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const validYMs = rows.map(r => r.ym).filter(Boolean);
+    if (validYMs.length === 0) {
+      return `${monthShort[fallbackMonth - 1]} ${fallbackYear}`;
+    }
+
+    const first = validYMs[0];
+    const last = validYMs[validYMs.length - 1];
+
+    if (first.year === last.year && first.month === last.month) {
+      return `${monthShort[first.month - 1]} ${first.year}`;
+    }
+    if (first.year === last.year) {
+      return `${monthShort[first.month - 1]}-${monthShort[last.month - 1]} ${first.year}`;
+    }
+    return `${monthShort[first.month - 1]} ${first.year} - ${monthShort[last.month - 1]} ${last.year}`;
   }
 
-  function generatePDFReport({ studentName, monthYearLabel, rows }) {
+  function calculateTotalDuration(rows) {
+    let totalMinutes = 0;
+    rows.forEach(r => {
+      const dur = String(r.duration || '').trim();
+      const match = dur.match(/^(\d+):(\d{1,2})$/);
+      if (match) {
+        totalMinutes += parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
+      } else if (r.starts && r.ends) {
+        const s = String(r.starts).split(':').map(Number);
+        const e = String(r.ends).split(':').map(Number);
+        if (s.length >= 2 && e.length >= 2 && !isNaN(s[0]) && !isNaN(e[0])) {
+          let diff = (e[0] * 60 + e[1]) - (s[0] * 60 + s[1]);
+          if (diff < 0) diff += 24 * 60;
+          totalMinutes += diff;
+        }
+      }
+    });
+    const h = Math.floor(totalMinutes / 60);
+    const m = String(totalMinutes % 60).padStart(2, '0');
+    return `${h}:${m}`;
+  }
+
+  function generatePDFReport({ studentName, monthYearLabel, rows, verse }) {
     const { jsPDF } = window.jspdf;
     const totalMeetings = rows.length;
     const totalFee = totalMeetings * 200000;
     const formattedTotal = totalFee.toLocaleString('id-ID');
+    const totalDurationStr = calculateTotalDuration(rows);
 
     const head = [['Meeting', 'Date', 'Starts', 'Ends', 'Duration', 'Topics', 'Attachments']];
     const body = rows.map(r => [
@@ -521,8 +555,12 @@ _${data.verse}_`;
       r.attachments || ''
     ]);
     const foot = [[
-      { content: 'Total Meetings', styles: { fontStyle: 'bold', halign: 'left' } },
-      { content: String(totalMeetings), colSpan: 6, styles: { fontStyle: 'bold', halign: 'left' } }
+      { content: 'Total\nMeetings', styles: { fontStyle: 'bold', halign: 'center' } },
+      { content: String(totalMeetings), styles: { fontStyle: 'bold', halign: 'left' } },
+      { content: '' },
+      { content: '' },
+      { content: totalDurationStr, styles: { fontStyle: 'bold', halign: 'center' } },
+      { content: '', colSpan: 2 }
     ]];
 
     const buildDoc = (fontSize, cellPadding) => {
@@ -571,13 +609,13 @@ _${data.verse}_`;
           fillColor: false
         },
         columnStyles: {
-          0: { cellWidth: 14, halign: 'center' },
+          0: { cellWidth: 18, halign: 'center' },
           1: { cellWidth: 18 },
           2: { cellWidth: 13, halign: 'center' },
           3: { cellWidth: 13, halign: 'center' },
           4: { cellWidth: 16, halign: 'center' },
-          5: { cellWidth: 66 },
-          6: { cellWidth: 46 }
+          5: { cellWidth: 63 },
+          6: { cellWidth: 45 }
         },
         didDrawCell: function (data) {
           doc.setDrawColor(0, 0, 0);
@@ -604,16 +642,22 @@ _${data.verse}_`;
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9.5);
-      doc.text('Thank you.', 12, finalY + 13);
+      doc.text('Thank you!', 12, finalY + 13);
 
-      return { doc, finalY };
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(9);
+      const verseLines = doc.splitTextToSize(verse || '', 186);
+      doc.text(verseLines, 12, finalY + 19);
+
+      const endY = finalY + 19 + (verseLines.length * 4.2);
+      return { doc, endY };
     };
 
     // Auto-scale ukuran font agar pasti muat 1 halaman A4 (297mm)
     const scales = [
-      { fontSize: 8.5, cellPadding: 1.8 },
-      { fontSize: 7.5, cellPadding: 1.4 },
-      { fontSize: 6.8, cellPadding: 1.1 },
+      { fontSize: 8.5, cellPadding: 1.5 },
+      { fontSize: 7.5, cellPadding: 1.3 },
+      { fontSize: 6.8, cellPadding: 1.0 },
       { fontSize: 6.0, cellPadding: 0.8 },
       { fontSize: 5.2, cellPadding: 0.6 }
     ];
@@ -621,7 +665,7 @@ _${data.verse}_`;
     let chosen = null;
     for (const s of scales) {
       const attempt = buildDoc(s.fontSize, s.cellPadding);
-      if (attempt.doc.internal.getNumberOfPages() === 1 && attempt.finalY <= 270) {
+      if (attempt.doc.internal.getNumberOfPages() === 1 && attempt.endY <= 284) {
         chosen = attempt.doc;
         break;
       }
@@ -632,7 +676,7 @@ _${data.verse}_`;
     chosen.save(safeFileName);
   }
 
-  async function generateDOCXReport({ studentName, monthYearLabel, rows }) {
+  async function generateDOCXReport({ studentName, monthYearLabel, rows, verse }) {
     const {
       Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
       WidthType, BorderStyle, AlignmentType
@@ -641,6 +685,7 @@ _${data.verse}_`;
     const totalMeetings = rows.length;
     const totalFee = totalMeetings * 200000;
     const formattedTotal = totalFee.toLocaleString('id-ID');
+    const totalDurationStr = calculateTotalDuration(rows);
 
     // Skala font dinamis agar muat 1 halaman
     const totalLines = rows.reduce((acc, r) => acc + Math.max(1, (r.topic || '').split('\n').length), 0);
@@ -652,7 +697,7 @@ _${data.verse}_`;
     const medLine = { style: BorderStyle.SINGLE, size: 8, color: "000000" };
 
     // Lebar kolom DXA total ~10706 (A4 11906 - margin kiri/kanan 1200)
-    const colWidths = [800, 1050, 750, 750, 900, 3856, 2600];
+    const colWidths = [1100, 1050, 750, 750, 900, 3656, 2500];
 
     const makeCell = (text, width, opts = {}) => {
       const lines = String(text || '').split('\n');
@@ -707,11 +752,14 @@ _${data.verse}_`;
       ]
     }));
 
-    const footerWidthRest = colWidths.slice(1).reduce((a, b) => a + b, 0);
     const footerRow = new TableRow({
       children: [
-        makeCell("Total Meetings", colWidths[0], { bold: true, topBorder: medLine, bottomBorder: medLine }),
-        makeCell(String(totalMeetings), footerWidthRest, { bold: true, colSpan: 6, topBorder: medLine, bottomBorder: medLine })
+        makeCell("Total\nMeetings", colWidths[0], { bold: true, align: AlignmentType.CENTER, topBorder: medLine, bottomBorder: medLine }),
+        makeCell(String(totalMeetings), colWidths[1], { bold: true, topBorder: medLine, bottomBorder: medLine }),
+        makeCell("", colWidths[2], { topBorder: medLine, bottomBorder: medLine }),
+        makeCell("", colWidths[3], { topBorder: medLine, bottomBorder: medLine }),
+        makeCell(totalDurationStr, colWidths[4], { bold: true, align: AlignmentType.CENTER, topBorder: medLine, bottomBorder: medLine }),
+        makeCell("", colWidths[5] + colWidths[6], { colSpan: 2, topBorder: medLine, bottomBorder: medLine })
       ]
     });
 
@@ -769,8 +817,12 @@ _${data.verse}_`;
             ]
           }),
           new Paragraph({
+            spacing: { before: 0, after: 60 },
+            children: [new TextRun({ text: "Thank you!", size: 19, color: "000000", font: "Calibri" })]
+          }),
+          new Paragraph({
             spacing: { before: 0, after: 0 },
-            children: [new TextRun({ text: "Thank you.", size: 19, color: "000000", font: "Calibri" })]
+            children: [new TextRun({ text: verse || "", italics: true, size: 18, color: "000000", font: "Calibri" })]
           })
         ]
       }]
@@ -804,7 +856,6 @@ _${data.verse}_`;
     }
 
     const [targetYear, targetMonth] = monthVal.split('-').map(Number);
-    const monthYearLabel = formatMonthYearLabel(targetYear, targetMonth);
 
     btn.disabled = true;
     btn.textContent = "Mengambil data sheet...";
@@ -819,18 +870,21 @@ _${data.verse}_`;
       }
 
       const cycleRows = extractMonthlyCycleRows(data.rows || [], targetYear, targetMonth);
+      const monthYearLabel = formatReportMonthRange(cycleRows, targetYear, targetMonth);
+
       if (cycleRows.length === 0) {
         statusEl.textContent = `Tidak ada meeting ditemukan untuk ${monthYearLabel}.`;
         alert(`Tidak ada data meeting ditemukan pada ${monthYearLabel} untuk ${studentName}.`);
         return;
       }
 
+      const verse = data.verse || "Have a blessed day!";
       btn.textContent = `Membuat ${format.toUpperCase()}...`;
 
       if (format === "pdf") {
-        generatePDFReport({ studentName, monthYearLabel, rows: cycleRows });
+        generatePDFReport({ studentName, monthYearLabel, rows: cycleRows, verse });
       } else {
-        await generateDOCXReport({ studentName, monthYearLabel, rows: cycleRows });
+        await generateDOCXReport({ studentName, monthYearLabel, rows: cycleRows, verse });
       }
 
       statusEl.textContent = `Berhasil membuat report (${cycleRows.length} meeting) untuk ${monthYearLabel}.`;
