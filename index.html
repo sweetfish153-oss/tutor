@@ -6,6 +6,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <!-- Font Plus Jakarta Sans sesuai vibe modern/clean -->
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <!-- Library untuk Generate PDF & DOCX -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+  <script src="https://unpkg.com/docx@8.5.0/build/index.umd.js"></script>
   <style>
     :root {
       --bg-green: #dceed3;
@@ -169,6 +173,12 @@
     .btn-copy:hover {
       background: var(--accent-wa-hover);
     }
+    .report-status {
+      margin-top: 12px;
+      font-size: 0.85rem;
+      color: var(--text-gray);
+      text-align: center;
+    }
   </style>
 </head>
 <body>
@@ -233,6 +243,42 @@
       📋 Copy Chat Message
     </button>
   </div>
+
+  <!-- KARTU GENERATE MONTHLY REPORT -->
+  <div class="card">
+    <div class="header">
+      <div class="title">
+        <div class="badge-icon">📄</div>
+        Monthly Tutor Report
+      </div>
+    </div>
+
+    <form id="reportForm">
+      <div class="form-group">
+        <label>Nama Murid</label>
+        <select id="reportStudentSelect" required>
+          <option value="">Memuat data murid...</option>
+        </select>
+      </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label>Month - Year</label>
+          <input type="month" id="reportMonthInput" required>
+        </div>
+        <div class="form-group">
+          <label>Format File</label>
+          <select id="reportFormatSelect" required>
+            <option value="pdf">PDF (.pdf)</option>
+            <option value="docx">Word (.docx)</option>
+          </select>
+        </div>
+      </div>
+
+      <button type="submit" class="btn-submit" id="generateReportBtn">Generate Report</button>
+      <div class="report-status" id="reportStatus"></div>
+    </form>
+  </div>
 </div>
 
 <script>
@@ -245,28 +291,36 @@
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
   document.getElementById('dateInput').value = `${yyyy}-${mm}-${dd}`;
+  document.getElementById('reportMonthInput').value = `${yyyy}-${mm}`;
 
   // 2. Mengambil Daftar Murid dari Master Sheet
   const select = document.getElementById('studentSelect');
+  const reportSelect = document.getElementById('reportStudentSelect');
   fetch(GAS_API_URL)
     .then(res => res.json())
     .then(res => {
       if(res.status === "success" && res.data && res.data.length > 0) {
         select.innerHTML = '<option value="">-- Pilih Murid --</option>';
+        reportSelect.innerHTML = '<option value="">-- Pilih Murid --</option>';
         res.data.forEach(s => {
           const opt = document.createElement('option');
           opt.value = s.sheetId;
           opt.dataset.name = s.name;
           opt.textContent = s.name;
           select.appendChild(opt);
+
+          const optReport = opt.cloneNode(true);
+          reportSelect.appendChild(optReport);
         });
       } else {
         select.innerHTML = '<option value="">Data murid kosong di Master Sheet</option>';
+        reportSelect.innerHTML = '<option value="">Data murid kosong di Master Sheet</option>';
       }
     })
     .catch(err => {
       console.error(err);
       select.innerHTML = '<option value="">Gagal memuat murid (Periksa Master Sheet)</option>';
+      reportSelect.innerHTML = '<option value="">Gagal memuat murid (Periksa Master Sheet)</option>';
     });
 
   // 3. Konversi File ke Format Base64
@@ -380,6 +434,415 @@ _${data.verse}_`;
       }, 2000);
     });
   }
+
+  // 6. Helper & Generator Monthly Tutor Report (PDF / DOCX)
+  function parseRowYearMonth(isoDate, dateDisplay, fallbackYear) {
+    if (isoDate && /^\d{4}-\d{2}-\d{2}/.test(isoDate)) {
+      const parts = isoDate.split('-');
+      return { year: parseInt(parts[0], 10), month: parseInt(parts[1], 10) };
+    }
+    const text = String(isoDate || dateDisplay || "").trim();
+    if (!text) return null;
+    const parsed = new Date(text);
+    if (!isNaN(parsed.getTime())) {
+      return { year: parsed.getFullYear(), month: parsed.getMonth() + 1 };
+    }
+    const monthMap = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+    const match = text.toLowerCase().match(/(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/);
+    if (match) {
+      const yrMatch = text.match(/\b(20\d{2})\b/);
+      return { year: yrMatch ? parseInt(yrMatch[1], 10) : fallbackYear, month: monthMap[match[1]] };
+    }
+    return null;
+  }
+
+  function extractMonthlyCycleRows(rows, targetYear, targetMonth) {
+    const normalized = rows.map(r => {
+      const mNum = Number(r.meeting);
+      return {
+        ...r,
+        ym: parseRowYearMonth(r.isoDate, r.dateDisplay, targetYear),
+        meetingNum: (r.meeting !== "" && r.meeting !== null && !isNaN(mNum)) ? mNum : NaN
+      };
+    });
+
+    // Cari Meeting = 1 pertama di month-year yang dipilih
+    let startIdx = normalized.findIndex(r =>
+      r.ym && r.ym.year === targetYear && r.ym.month === targetMonth && r.meetingNum === 1
+    );
+
+    // Fallback jika tidak ada meeting === 1 pada bulan-tahun tersebut
+    if (startIdx === -1) {
+      startIdx = normalized.findIndex(r =>
+        r.ym && r.ym.year === targetYear && r.ym.month === targetMonth && !isNaN(r.meetingNum) && r.meetingNum > 0
+      );
+    }
+
+    if (startIdx === -1) return [];
+
+    const selected = [normalized[startIdx]];
+    let prevMeeting = normalized[startIdx].meetingNum;
+
+    // Lanjut ambil baris berikutnya sampai meeting count reset ke 0 (atau kembali ke <= prevMeeting)
+    for (let i = startIdx + 1; i < normalized.length; i++) {
+      const m = normalized[i].meetingNum;
+      if (isNaN(m) || m <= 0 || m <= prevMeeting) {
+        break;
+      }
+      selected.push(normalized[i]);
+      prevMeeting = m;
+    }
+
+    return selected;
+  }
+
+  function formatMonthYearLabel(year, month) {
+    const monthFull = [
+      "January", "February", "March", "April", "May", "June",
+      "July", "August", "September", "October", "November", "December"
+    ];
+    return `${monthFull[month - 1]} ${year}`;
+  }
+
+  function generatePDFReport({ studentName, monthYearLabel, rows }) {
+    const { jsPDF } = window.jspdf;
+    const totalMeetings = rows.length;
+    const totalFee = totalMeetings * 200000;
+    const formattedTotal = totalFee.toLocaleString('id-ID');
+
+    const head = [['Meeting', 'Date', 'Starts', 'Ends', 'Duration', 'Topics', 'Attachments']];
+    const body = rows.map(r => [
+      String(r.meetingDisplay || r.meetingNum),
+      r.dateDisplay || r.isoDate || '',
+      r.starts || '',
+      r.ends || '',
+      r.duration || '',
+      r.topic || '',
+      r.attachments || ''
+    ]);
+    const foot = [[
+      { content: 'Total Meetings', styles: { fontStyle: 'bold', halign: 'left' } },
+      { content: String(totalMeetings), colSpan: 6, styles: { fontStyle: 'bold', halign: 'left' } }
+    ]];
+
+    const buildDoc = (fontSize, cellPadding) => {
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      doc.setTextColor(0, 0, 0);
+
+      // Title
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.text('Monthly Tutor Report', 12, 14);
+
+      // Info di atas tabel
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.5);
+      doc.text(`Student Name: ${studentName}`, 12, 21);
+      doc.text(`Month-Year: ${monthYearLabel}`, 12, 26);
+      doc.text(`Total Meetings: ${totalMeetings}`, 12, 31);
+
+      doc.autoTable({
+        startY: 35,
+        margin: { left: 12, right: 12, bottom: 12 },
+        theme: 'plain',
+        head: head,
+        body: body,
+        foot: foot,
+        showFoot: 'lastPage',
+        styles: {
+          font: 'helvetica',
+          fontSize: fontSize,
+          cellPadding: cellPadding,
+          textColor: [0, 0, 0],
+          fillColor: false,
+          lineColor: [0, 0, 0],
+          lineWidth: 0,
+          overflow: 'linebreak',
+          valign: 'top'
+        },
+        headStyles: {
+          fontStyle: 'bold',
+          textColor: [0, 0, 0],
+          fillColor: false
+        },
+        footStyles: {
+          fontStyle: 'bold',
+          textColor: [0, 0, 0],
+          fillColor: false
+        },
+        columnStyles: {
+          0: { cellWidth: 14, halign: 'center' },
+          1: { cellWidth: 18 },
+          2: { cellWidth: 13, halign: 'center' },
+          3: { cellWidth: 13, halign: 'center' },
+          4: { cellWidth: 16, halign: 'center' },
+          5: { cellWidth: 66 },
+          6: { cellWidth: 46 }
+        },
+        didDrawCell: function (data) {
+          doc.setDrawColor(0, 0, 0);
+          // Garis horizontal atas untuk header dan footer
+          if (data.section === 'head' || data.section === 'foot') {
+            doc.setLineWidth(0.35);
+            doc.line(data.cell.x, data.cell.y, data.cell.x + data.cell.width, data.cell.y);
+          }
+          // Garis horizontal bawah setiap baris (tanpa garis vertikal)
+          doc.setLineWidth(data.section === 'head' || data.section === 'foot' ? 0.35 : 0.15);
+          doc.line(
+            data.cell.x,
+            data.cell.y + data.cell.height,
+            data.cell.x + data.cell.width,
+            data.cell.y + data.cell.height
+          );
+        }
+      });
+
+      const finalY = doc.lastAutoTable.finalY;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.text(`${totalMeetings} x 200k = Rp ${formattedTotal}`, 12, finalY + 7);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.5);
+      doc.text('Thank you.', 12, finalY + 13);
+
+      return { doc, finalY };
+    };
+
+    // Auto-scale ukuran font agar pasti muat 1 halaman A4 (297mm)
+    const scales = [
+      { fontSize: 8.5, cellPadding: 1.8 },
+      { fontSize: 7.5, cellPadding: 1.4 },
+      { fontSize: 6.8, cellPadding: 1.1 },
+      { fontSize: 6.0, cellPadding: 0.8 },
+      { fontSize: 5.2, cellPadding: 0.6 }
+    ];
+
+    let chosen = null;
+    for (const s of scales) {
+      const attempt = buildDoc(s.fontSize, s.cellPadding);
+      if (attempt.doc.internal.getNumberOfPages() === 1 && attempt.finalY <= 270) {
+        chosen = attempt.doc;
+        break;
+      }
+      chosen = attempt.doc;
+    }
+
+    const safeFileName = `Monthly_Tutor_Report_${studentName.replace(/\s+/g, '_')}_${monthYearLabel.replace(/\s+/g, '_')}.pdf`;
+    chosen.save(safeFileName);
+  }
+
+  async function generateDOCXReport({ studentName, monthYearLabel, rows }) {
+    const {
+      Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
+      WidthType, BorderStyle, AlignmentType
+    } = window.docx;
+
+    const totalMeetings = rows.length;
+    const totalFee = totalMeetings * 200000;
+    const formattedTotal = totalFee.toLocaleString('id-ID');
+
+    // Skala font dinamis agar muat 1 halaman
+    const totalLines = rows.reduce((acc, r) => acc + Math.max(1, (r.topic || '').split('\n').length), 0);
+    const fontHalfPt = (rows.length > 9 || totalLines > 32) ? 14 : (rows.length > 6 || totalLines > 22) ? 16 : 18; // 7pt / 8pt / 9pt
+    const cellPadTwips = (rows.length > 9 || totalLines > 32) ? 35 : 55;
+
+    const noBorder = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
+    const thinLine = { style: BorderStyle.SINGLE, size: 4, color: "000000" };
+    const medLine = { style: BorderStyle.SINGLE, size: 8, color: "000000" };
+
+    // Lebar kolom DXA total ~10706 (A4 11906 - margin kiri/kanan 1200)
+    const colWidths = [800, 1050, 750, 750, 900, 3856, 2600];
+
+    const makeCell = (text, width, opts = {}) => {
+      const lines = String(text || '').split('\n');
+      return new TableCell({
+        width: { size: width, type: WidthType.DXA },
+        columnSpan: opts.colSpan || 1,
+        margins: { top: cellPadTwips, bottom: cellPadTwips, left: 60, right: 60 },
+        borders: {
+          top: opts.topBorder || noBorder,
+          bottom: opts.bottomBorder || thinLine,
+          left: noBorder,
+          right: noBorder
+        },
+        children: lines.map(line => new Paragraph({
+          alignment: opts.align || AlignmentType.LEFT,
+          spacing: { before: 0, after: 20, line: 220 },
+          children: [
+            new TextRun({
+              text: line,
+              bold: !!opts.bold,
+              color: "000000",
+              size: opts.size || fontHalfPt,
+              font: "Calibri"
+            })
+          ]
+        }))
+      });
+    };
+
+    const headerRow = new TableRow({
+      tableHeader: true,
+      children: [
+        makeCell("Meeting", colWidths[0], { bold: true, align: AlignmentType.CENTER, topBorder: medLine, bottomBorder: medLine }),
+        makeCell("Date", colWidths[1], { bold: true, topBorder: medLine, bottomBorder: medLine }),
+        makeCell("Starts", colWidths[2], { bold: true, align: AlignmentType.CENTER, topBorder: medLine, bottomBorder: medLine }),
+        makeCell("Ends", colWidths[3], { bold: true, align: AlignmentType.CENTER, topBorder: medLine, bottomBorder: medLine }),
+        makeCell("Duration", colWidths[4], { bold: true, align: AlignmentType.CENTER, topBorder: medLine, bottomBorder: medLine }),
+        makeCell("Topics", colWidths[5], { bold: true, topBorder: medLine, bottomBorder: medLine }),
+        makeCell("Attachments", colWidths[6], { bold: true, topBorder: medLine, bottomBorder: medLine })
+      ]
+    });
+
+    const dataRows = rows.map(r => new TableRow({
+      children: [
+        makeCell(String(r.meetingDisplay || r.meetingNum), colWidths[0], { align: AlignmentType.CENTER }),
+        makeCell(r.dateDisplay || r.isoDate || '', colWidths[1]),
+        makeCell(r.starts || '', colWidths[2], { align: AlignmentType.CENTER }),
+        makeCell(r.ends || '', colWidths[3], { align: AlignmentType.CENTER }),
+        makeCell(r.duration || '', colWidths[4], { align: AlignmentType.CENTER }),
+        makeCell(r.topic || '', colWidths[5]),
+        makeCell(r.attachments || '', colWidths[6], { size: Math.max(12, fontHalfPt - 2) })
+      ]
+    }));
+
+    const footerWidthRest = colWidths.slice(1).reduce((a, b) => a + b, 0);
+    const footerRow = new TableRow({
+      children: [
+        makeCell("Total Meetings", colWidths[0], { bold: true, topBorder: medLine, bottomBorder: medLine }),
+        makeCell(String(totalMeetings), footerWidthRest, { bold: true, colSpan: 6, topBorder: medLine, bottomBorder: medLine })
+      ]
+    });
+
+    const table = new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: {
+        top: medLine,
+        bottom: medLine,
+        insideH: thinLine,
+        left: noBorder,
+        right: noBorder,
+        insideV: noBorder
+      },
+      rows: [headerRow, ...dataRows, footerRow]
+    });
+
+    const doc = new Document({
+      sections: [{
+        properties: {
+          page: {
+            size: { width: 11906, height: 16838 }, // A4
+            margin: { top: 600, right: 600, bottom: 600, left: 600 }
+          }
+        },
+        children: [
+          new Paragraph({
+            spacing: { before: 0, after: 120 },
+            children: [
+              new TextRun({ text: "Monthly Tutor Report", bold: true, size: 26, color: "000000", font: "Calibri" })
+            ]
+          }),
+          new Paragraph({
+            spacing: { before: 0, after: 40 },
+            children: [new TextRun({ text: `Student Name: ${studentName}`, size: 19, color: "000000", font: "Calibri" })]
+          }),
+          new Paragraph({
+            spacing: { before: 0, after: 40 },
+            children: [new TextRun({ text: `Month-Year: ${monthYearLabel}`, size: 19, color: "000000", font: "Calibri" })]
+          }),
+          new Paragraph({
+            spacing: { before: 0, after: 140 },
+            children: [new TextRun({ text: `Total Meetings: ${totalMeetings}`, size: 19, color: "000000", font: "Calibri" })]
+          }),
+          table,
+          new Paragraph({
+            spacing: { before: 160, after: 60 },
+            children: [
+              new TextRun({
+                text: `${totalMeetings} x 200k = Rp ${formattedTotal}`,
+                bold: true,
+                size: 19,
+                color: "000000",
+                font: "Calibri"
+              })
+            ]
+          }),
+          new Paragraph({
+            spacing: { before: 0, after: 0 },
+            children: [new TextRun({ text: "Thank you.", size: 19, color: "000000", font: "Calibri" })]
+          })
+        ]
+      }]
+    });
+
+    const blob = await Packer.toBlob(doc);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Monthly_Tutor_Report_${studentName.replace(/\s+/g, '_')}_${monthYearLabel.replace(/\s+/g, '_')}.docx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  document.getElementById('reportForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('generateReportBtn');
+    const statusEl = document.getElementById('reportStatus');
+    const studentSelect = document.getElementById('reportStudentSelect');
+    const selectedOption = studentSelect.options[studentSelect.selectedIndex];
+    const sheetId = studentSelect.value;
+    const studentName = selectedOption ? selectedOption.dataset.name : "";
+    const monthVal = document.getElementById('reportMonthInput').value; // "YYYY-MM"
+    const format = document.getElementById('reportFormatSelect').value;
+
+    if (!sheetId || !monthVal) {
+      alert("Silakan pilih murid dan bulan-tahun!");
+      return;
+    }
+
+    const [targetYear, targetMonth] = monthVal.split('-').map(Number);
+    const monthYearLabel = formatMonthYearLabel(targetYear, targetMonth);
+
+    btn.disabled = true;
+    btn.textContent = "Mengambil data sheet...";
+    statusEl.textContent = "";
+
+    try {
+      const res = await fetch(`${GAS_API_URL}?action=getSheetData&sheetId=${encodeURIComponent(sheetId)}`);
+      const data = await res.json();
+
+      if (data.status !== "success") {
+        throw new Error(data.message || "Gagal mengambil data sheet.");
+      }
+
+      const cycleRows = extractMonthlyCycleRows(data.rows || [], targetYear, targetMonth);
+      if (cycleRows.length === 0) {
+        statusEl.textContent = `Tidak ada meeting ditemukan untuk ${monthYearLabel}.`;
+        alert(`Tidak ada data meeting ditemukan pada ${monthYearLabel} untuk ${studentName}.`);
+        return;
+      }
+
+      btn.textContent = `Membuat ${format.toUpperCase()}...`;
+
+      if (format === "pdf") {
+        generatePDFReport({ studentName, monthYearLabel, rows: cycleRows });
+      } else {
+        await generateDOCXReport({ studentName, monthYearLabel, rows: cycleRows });
+      }
+
+      statusEl.textContent = `Berhasil membuat report (${cycleRows.length} meeting) untuk ${monthYearLabel}.`;
+    } catch (err) {
+      console.error(err);
+      statusEl.textContent = "Gagal: " + err.message;
+      alert("Terjadi kendala saat membuat report: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Generate Report";
+    }
+  });
 </script>
 
 </body>
